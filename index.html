@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Form filler prototype</title>
+<title>Form filler</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <style>
@@ -19,8 +19,8 @@ h2{font:600 1.1rem/1.3 system-ui,sans-serif;margin:0 0 12px}
 p.sub{color:var(--mute);margin:0 0 20px}
 section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
 label{display:block;font-size:.88rem;color:var(--mute);margin:10px 0 4px}
-input,select{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px}
-input:focus,select:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+input,select,textarea{width:100%;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:10px}
+input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 button{font:inherit;font-weight:600;border-radius:6px;border:1px solid var(--acc);background:var(--acc);color:var(--acc-ink);padding:11px 16px;cursor:pointer}
 button.ghost{background:transparent;color:var(--acc)}
 button.small{padding:5px 10px;font-size:.82rem}
@@ -58,11 +58,22 @@ button.small{padding:5px 10px;font-size:.82rem}
 <div id="wrap"><canvas id="cv"></canvas></div>
 <div id="fields" style="margin-top:12px"></div>
 <p class="hint" id="saved"></p>
+<h2 style="margin-top:18px">Share this layout</h2>
+<textarea id="lay" rows="3" placeholder="Layout code appears here, or paste one from a colleague"></textarea>
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="small" id="exp">Export layout</button><button class="small ghost" id="shr">Share file</button><button class="small ghost" id="imp">Import layout</button></div>
+<label for="layfile">Or load a layout file</label><input id="layfile" type="file" accept=".json,application/json">
+<p class="hint" id="e2">Export, then send the code or file to a colleague. They upload the same blank form, paste the code and tap Import.</p>
 </section>
 
 <section id="s3" hidden>
 <h2>3. Fill in and download</h2>
 <div id="inputs"></div>
+<h2 style="margin-top:18px">Receipts (optional)</h2>
+<input id="rfiles" type="file" accept="image/*,application/pdf" multiple>
+<div id="rlist"></div>
+<label for="size">File size</label>
+<select id="size"><option value="200" selected>Small: about 200 KB (greyscale receipts)</option><option value="500">Medium: about 500 KB (greyscale receipts)</option><option value="0">Full quality (large file)</option></select>
+<p class="hint">Receipt photos are shrunk to fit. PDF receipts and the form itself count towards the size.</p>
 <p class="err" id="e3"></p>
 <button id="make" style="margin-top:12px">Build filled PDF</button>
 <div id="ready" hidden style="margin-top:14px"><p class="hint" style="margin:0 0 10px">Your PDF is ready.</p><button id="share">Share or email PDF</button> <button id="save" class="ghost">Save PDF</button><p class="err" id="e4"></p></div>
@@ -70,7 +81,7 @@ button.small{padding:5px 10px;font-size:.82rem}
 </main>
 <script>
 const $=id=>document.getElementById(id);
-let src=null,fields=[],vals={},uid=0,key="",outFile=null;
+let src=null,fields=[],vals={},uid=0,key="",outFile=null,formName="";
 const clean=s=>String(s==null?"":s).replace(/[^\x20-\x7E]/g,"?");
 function ldKey(){return "ff-"+key}
 function loadSaved(){try{const t=JSON.parse(localStorage.getItem(ldKey())||"null");if(t&&t.length){fields=t;uid=Math.max(...t.map(f=>f.id));$("saved").textContent="Loaded the layout you saved for this form.";return}}catch(e){}fields=[];$("saved").textContent=""}
@@ -79,7 +90,7 @@ function store(){try{localStorage.setItem(ldKey(),JSON.stringify(fields));$("sav
 $("file").onchange=async()=>{
   const f=$("file").files[0];if(!f)return;$("e1").textContent="";$("ready").hidden=true;
   try{
-    key=f.name+"-"+f.size;
+    key=f.name+"-"+f.size;formName=f.name;
     const cv=$("cv"),ctx=cv.getContext("2d");
     if(f.type==="application/pdf"||/\.pdf$/i.test(f.name)){
       if(!window.pdfjsLib)throw new Error("The PDF viewer could not load. Try a screenshot of the form instead.");
@@ -128,6 +139,33 @@ function draw(){
   if(!fields.length)I.innerHTML='<p class="hint">Mark at least one field above.</p>';
 }
 
+let receipts=[],rid=0;
+const isPdfFile=f=>f.type==="application/pdf"||/\.pdf$/i.test(f.name);
+$("rfiles").onchange=()=>{[...$("rfiles").files].forEach(f=>receipts.push({id:++rid,file:f,label:""}));$("rfiles").value="";drawR()};
+function drawR(){const L=$("rlist");L.innerHTML="";receipts.forEach((r,i)=>{const row=document.createElement("div");row.className="fl";const t=document.createElement("span");t.textContent=(i+1)+". "+r.file.name;t.style.flex="1";t.style.wordBreak="break-all";const inp=document.createElement("input");inp.placeholder="Label (e.g. Item 3)";inp.value=r.label;inp.style.width="40%";inp.oninput=()=>r.label=inp.value;const b=document.createElement("button");b.className="ghost small";b.textContent="Remove";b.onclick=()=>{receipts=receipts.filter(x=>x.id!==r.id);drawR()};row.append(t,inp,b);L.append(row)})}
+async function pack(file,budget){
+  const bmp=await createImageBitmap(file);let best=null;
+  for(const D of [1400,1100,900,750,600,500]){
+    const sc=Math.min(1,D/Math.max(bmp.width,bmp.height)),w=Math.round(bmp.width*sc),h=Math.round(bmp.height*sc);
+    const c=document.createElement("canvas");c.width=w;c.height=h;const x=c.getContext("2d");
+    x.fillStyle="#fff";x.fillRect(0,0,w,h);x.drawImage(bmp,0,0,w,h);
+    const d=x.getImageData(0,0,w,h),a=d.data;
+    for(let i=0;i<a.length;i+=4){const g=(a[i]*.3+a[i+1]*.59+a[i+2]*.11)|0;a[i]=a[i+1]=a[i+2]=g}
+    x.putImageData(d,0,0);
+    for(const q of [.65,.5,.4,.3]){
+      const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",q));
+      best=new Uint8Array(await blob.arrayBuffer());
+      if(best.length<=budget)return best;
+    }
+  }
+  return best;
+}
+async function toJpg(file){const b=await createImageBitmap(file),c=document.createElement("canvas");c.width=b.width;c.height=b.height;const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(b,0,0);const bl=await new Promise(r=>c.toBlob(r,"image/jpeg",.92));return new Uint8Array(await bl.arrayBuffer())}
+const layoutJson=()=>JSON.stringify({app:"form-filler",v:1,form:formName,fields:fields.map(({label,fx,fy,size})=>({label,fx:+fx.toFixed(4),fy:+fy.toFixed(4),size}))});
+$("exp").onclick=async()=>{const e=$("e2");if(!fields.length)return e.textContent="Mark at least one field first.";const j=layoutJson();$("lay").value=j;try{await navigator.clipboard.writeText(j);e.textContent="Layout code copied. Send it to your colleague."}catch(x){e.textContent="Copy the code above and send it to your colleague."}};
+$("shr").onclick=async()=>{const e=$("e2");if(!fields.length)return e.textContent="Mark at least one field first.";try{await navigator.share({files:[new File([layoutJson()],"form-layout.json",{type:"application/json"})],title:"Form layout"})}catch(x){if(x&&x.name!=="AbortError")e.textContent="Sharing did not work here. Use Export layout and send the code."}};
+$("imp").onclick=()=>{const e=$("e2");try{const o=JSON.parse($("lay").value);if(!o||!Array.isArray(o.fields))throw 0;const fs=o.fields.filter(f=>f&&isFinite(f.fx)&&isFinite(f.fy)&&f.fx>=0&&f.fx<=1&&f.fy>=0&&f.fy<=1).map(f=>({id:++uid,label:String(f.label||"Field").slice(0,60),fx:+f.fx,fy:+f.fy,size:Math.min(24,Math.max(4,+f.size||10))}));if(!fs.length)throw 0;fields=fs;store();draw();e.textContent="Imported "+fs.length+" fields."}catch(x){e.textContent="That layout code did not work. Paste the whole code and try again."}};
+$("layfile").onchange=async()=>{const f=$("layfile").files[0];if(f){$("lay").value=await f.text();$("layfile").value="";$("e2").textContent="File loaded. Tap Import layout."}};
 $("make").onclick=async()=>{
   const e=$("e3");e.textContent="";$("ready").hidden=true;
   if(!src||!fields.length)return e.textContent="Mark at least one field first.";
@@ -139,6 +177,25 @@ $("make").onclick=async()=>{
     else{doc=await PDFDocument.create();page=doc.addPage([src.w,src.h]);const im=await doc.embedJpg(src.bytes);page.drawImage(im,{x:0,y:0,width:src.w,height:src.h})}
     const font=await doc.embedFont(StandardFonts.Helvetica),{width:W,height:H}=page.getSize();
     fields.forEach(f=>{const t=clean(vals[f.id]).trim();if(t)page.drawText(t,{x:f.fx*W,y:H-f.fy*H-f.size*.35,size:f.size,font,color:rgb(0,0,.4)})});
+    if(receipts.length){
+      const bold=await doc.embedFont(StandardFonts.HelveticaBold);
+      const target=+$("size").value*1024,imgs=receipts.filter(r=>!isPdfFile(r.file));
+      const pdfB=receipts.filter(r=>isPdfFile(r.file)).reduce((a,r)=>a+r.file.size,0);
+      const budget=imgs.length?Math.max(12000,(target-src.bytes.length-pdfB)/imgs.length):0;
+      let n=0;
+      for(const r of receipts){
+        n++;const label=clean("Receipt "+n+(r.label?": "+r.label:""));
+        const stamp=p=>{const {width,height}=p.getSize(),w=Math.min(width-12,bold.widthOfTextAtSize(label,10)+12);p.drawRectangle({x:6,y:height-24,width:w,height:18,color:rgb(1,1,1),borderColor:rgb(0,0,0),borderWidth:.6});p.drawText(label,{x:12,y:height-18,size:10,font:bold,color:rgb(0,0,0)})};
+        if(isPdfFile(r.file)){
+          const rs=await PDFDocument.load(new Uint8Array(await r.file.arrayBuffer()),{ignoreEncryption:true});
+          const ps=await doc.copyPages(rs,rs.getPageIndices());ps.forEach(p=>{doc.addPage(p);stamp(p)});
+        }else{
+          const img=await doc.embedJpg(target?await pack(r.file,budget):await toJpg(r.file));
+          const p=doc.addPage([595,842]),k=Math.min(515/img.width,762/img.height,1.5);
+          p.drawImage(img,{x:(595-img.width*k)/2,y:782-img.height*k,width:img.width*k,height:img.height*k});stamp(p);
+        }
+      }
+    }
     const bytes=await doc.save();
     outFile=new File([bytes],"filled-form.pdf",{type:"application/pdf"});
     $("ready").hidden=false;$("e4").textContent="";
