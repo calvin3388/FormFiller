@@ -29,6 +29,7 @@ button.small{padding:5px 10px;font-size:.82rem}
 .err{color:var(--bad);margin:10px 0 0;min-height:1.2em}
 #wrap{position:relative;border:1px solid var(--line);margin-top:12px;touch-action:manipulation;background:#fff}
 #cv{display:block;width:100%;height:auto;cursor:crosshair}
+.cellbox{position:absolute;border:1.5px solid var(--dot);background:rgba(217,72,15,.14);pointer-events:none}
 .dot{position:absolute;transform:translate(-3px,-50%);display:flex;align-items:center;gap:3px;pointer-events:none}
 .dot i{width:8px;height:8px;border-radius:50%;background:var(--dot);border:1px solid #fff;flex:none}
 .dot span{font-size:11px;line-height:1;background:var(--dot);color:#fff;padding:2px 4px;border-radius:3px;white-space:nowrap}
@@ -52,9 +53,9 @@ button.small{padding:5px 10px;font-size:.82rem}
 <h2>2. Mark the fields</h2>
 <div class="row">
 <div><label for="fname">Field name</label><input id="fname" placeholder="e.g. Full name"></div>
-<div><label for="fsize">Text size</label><select id="fsize"><option>7</option><option>8</option><option selected>10</option><option>12</option><option>14</option></select></div>
+<div><label for="fsize">Text size</label><select id="fsize"><option value="0" selected>Auto</option><option>7</option><option>8</option><option>10</option><option>12</option></select></div>
 </div>
-<p class="hint">Type a name, then tap the form where the answer should be written. The dot is the start of the text.</p>
+<p class="hint">Type a name, then tap inside the cell for the answer. The app finds the cell edges (shown in orange) and matches the form’s own text size. Text shrinks to fit when you fill it in.</p>
 <div id="wrap"><canvas id="cv"></canvas></div>
 <div id="fields" style="margin-top:12px"></div>
 <p class="hint" id="saved"></p>
@@ -81,7 +82,7 @@ button.small{padding:5px 10px;font-size:.82rem}
 </main>
 <script>
 const $=id=>document.getElementById(id);
-let src=null,fields=[],vals={},uid=0,key="",outFile=null,formName="";
+let src=null,fields=[],vals={},uid=0,key="",outFile=null,formName="",px=null;
 const clean=s=>String(s==null?"":s).replace(/[^\x20-\x7E]/g,"?");
 function ldKey(){return "ff-"+key}
 function loadSaved(){try{const t=JSON.parse(localStorage.getItem(ldKey())||"null");if(t&&t.length){fields=t;uid=Math.max(...t.map(f=>f.id));$("saved").textContent="Loaded the layout you saved for this form.";return}}catch(e){}fields=[];$("saved").textContent=""}
@@ -100,32 +101,58 @@ $("file").onchange=async()=>{
       const pg=await pdf.getPage(1),v1=pg.getViewport({scale:1}),vp=pg.getViewport({scale:1400/v1.width});
       cv.width=vp.width;cv.height=vp.height;
       await pg.render({canvasContext:ctx,viewport:vp}).promise;
-      src={type:"pdf",bytes};
+      src={type:"pdf",bytes,wpt:v1.width,hpt:v1.height,items:[]};
+      try{const tc=await pg.getTextContent();src.items=tc.items.filter(i=>i.str&&i.str.trim()).map(i=>({fs:Math.hypot(i.transform[0],i.transform[1]),yb:(v1.height-i.transform[5])/v1.height}))}catch(_){}
+      px=ctx.getImageData(0,0,cv.width,cv.height);
     }else{
       const bmp=await createImageBitmap(f),sc=Math.min(1,1400/bmp.width);
       cv.width=Math.round(bmp.width*sc);cv.height=Math.round(bmp.height*sc);
       ctx.fillStyle="#fff";ctx.fillRect(0,0,cv.width,cv.height);ctx.drawImage(bmp,0,0,cv.width,cv.height);
       const blob=await new Promise(r=>cv.toBlob(r,"image/jpeg",.85));
-      src={type:"img",bytes:new Uint8Array(await blob.arrayBuffer()),w:595,h:595*cv.height/cv.width};
+      src={type:"img",bytes:new Uint8Array(await blob.arrayBuffer()),w:595,h:595*cv.height/cv.width,wpt:595,hpt:595*cv.height/cv.width,items:[]};
+      px=ctx.getImageData(0,0,cv.width,cv.height);
     }
     vals={};loadSaved();$("s2").hidden=false;$("s3").hidden=false;draw();
   }catch(e){$("e1").textContent=(e&&e.message)||"Could not open that file."}
 };
 
+function dk(x,y){if(x<0||y<0||x>=px.width||y>=px.height)return false;const i=(y*px.width+x)*4,d=px.data;return d[i]*.3+d[i+1]*.59+d[i+2]*.11<120}
+function run(x,y,vert){let n=1;for(const sg of [-1,1])for(let k=1;k<40;k++){const a=vert?x:x+sg*k,b=vert?y+sg*k:y;if(vert?(dk(a,b)||dk(a-1,b)||dk(a+1,b)):(dk(a,b)||dk(a,b-1)||dk(a,b+1)))n++;else break}return n>=11}
+function detectCell(cx,cy){
+  let l=null,r=null,t=null,b=null;
+  for(let x=cx;x>=0;x--)if(dk(x,cy)&&run(x,cy,true)){l=x;break}
+  for(let x=cx;x<px.width;x++)if(dk(x,cy)&&run(x,cy,true)){r=x;break}
+  const my=Math.round(px.height*.2);
+  for(let y=cy;y>Math.max(0,cy-my);y--)if(dk(cx,y)&&run(cx,y,false)){t=y;break}
+  for(let y=cy;y<Math.min(px.height,cy+my);y++)if(dk(cx,y)&&run(cx,y,false)){b=y;break}
+  if([l,r,t,b].includes(null))return null;
+  while(l<r&&dk(l,cy))l++;
+  return r-l>4&&b-t>4?{l,r,t,b}:null;
+}
+function autoSize(f){
+  const top=f.fy-f.fh/2,bot=f.fy+f.fh/2;
+  const c=(src.items||[]).filter(i=>i.yb>=top-.002&&i.yb<=bot+.004).map(i=>i.fs).sort((a,b)=>a-b);
+  if(c.length)return +c[c.length>>1].toFixed(2);
+  return +Math.min(12,Math.max(3,(f.fh?f.fh*src.hpt:12)*.62)).toFixed(2);
+}
 $("cv").addEventListener("click",e=>{
-  const r=$("cv").getBoundingClientRect();
+  const cv=$("cv"),r=cv.getBoundingClientRect();
   const fx=(e.clientX-r.left)/r.width,fy=(e.clientY-r.top)/r.height;
   const n=$("fname").value.trim()||"Field "+(fields.length+1);
-  fields.push({id:++uid,label:n,fx,fy,size:+$("fsize").value});
+  const c=px?detectCell(Math.round(fx*px.width),Math.round(fy*px.height)):null;
+  const f=c?{id:++uid,label:n,fx:c.l/px.width,fy:(c.t+c.b)/2/px.height,fw:(c.r-c.l)/px.width,fh:(c.b-c.t)/px.height}:{id:++uid,label:n,fx,fy,fw:0,fh:0};
+  f.size=+$("fsize").value||autoSize(f);
+  fields.push(f);
   $("fname").value="";store();draw();
 });
 
 function draw(){
-  document.querySelectorAll(".dot").forEach(d=>d.remove());
+  document.querySelectorAll(".dot,.cellbox").forEach(d=>d.remove());
   const L=$("fields"),I=$("inputs");L.innerHTML="";I.innerHTML="";
   fields.forEach(f=>{
     const d=document.createElement("div");d.className="dot";d.style.left=f.fx*100+"%";d.style.top=f.fy*100+"%";
     const i=document.createElement("i"),s=document.createElement("span");s.textContent=f.label;d.append(i,s);$("wrap").append(d);
+    if(f.fw){const bx=document.createElement("div");bx.className="cellbox";bx.style.left=f.fx*100+"%";bx.style.top=(f.fy-f.fh/2)*100+"%";bx.style.width=f.fw*100+"%";bx.style.height=f.fh*100+"%";$("wrap").append(bx)}
     const row=document.createElement("div");row.className="fl";
     const t=document.createElement("span");t.textContent=f.label;
     const b=document.createElement("button");b.className="ghost small";b.textContent="Remove";
@@ -161,10 +188,10 @@ async function pack(file,budget){
   return best;
 }
 async function toJpg(file){const b=await createImageBitmap(file),c=document.createElement("canvas");c.width=b.width;c.height=b.height;const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(b,0,0);const bl=await new Promise(r=>c.toBlob(r,"image/jpeg",.92));return new Uint8Array(await bl.arrayBuffer())}
-const layoutJson=()=>JSON.stringify({app:"form-filler",v:1,form:formName,fields:fields.map(({label,fx,fy,size})=>({label,fx:+fx.toFixed(4),fy:+fy.toFixed(4),size}))});
+const layoutJson=()=>JSON.stringify({app:"form-filler",v:1,form:formName,fields:fields.map(({label,fx,fy,fw,fh,size})=>({label,fx:+fx.toFixed(4),fy:+fy.toFixed(4),fw:+(fw||0).toFixed(4),fh:+(fh||0).toFixed(4),size}))});
 $("exp").onclick=async()=>{const e=$("e2");if(!fields.length)return e.textContent="Mark at least one field first.";const j=layoutJson();$("lay").value=j;try{await navigator.clipboard.writeText(j);e.textContent="Layout code copied. Send it to your colleague."}catch(x){e.textContent="Copy the code above and send it to your colleague."}};
 $("shr").onclick=async()=>{const e=$("e2");if(!fields.length)return e.textContent="Mark at least one field first.";try{await navigator.share({files:[new File([layoutJson()],"form-layout.json",{type:"application/json"})],title:"Form layout"})}catch(x){if(x&&x.name!=="AbortError")e.textContent="Sharing did not work here. Use Export layout and send the code."}};
-$("imp").onclick=()=>{const e=$("e2");try{const o=JSON.parse($("lay").value);if(!o||!Array.isArray(o.fields))throw 0;const fs=o.fields.filter(f=>f&&isFinite(f.fx)&&isFinite(f.fy)&&f.fx>=0&&f.fx<=1&&f.fy>=0&&f.fy<=1).map(f=>({id:++uid,label:String(f.label||"Field").slice(0,60),fx:+f.fx,fy:+f.fy,size:Math.min(24,Math.max(4,+f.size||10))}));if(!fs.length)throw 0;fields=fs;store();draw();e.textContent="Imported "+fs.length+" fields."}catch(x){e.textContent="That layout code did not work. Paste the whole code and try again."}};
+$("imp").onclick=()=>{const e=$("e2");try{const o=JSON.parse($("lay").value);if(!o||!Array.isArray(o.fields))throw 0;const fs=o.fields.filter(f=>f&&isFinite(f.fx)&&isFinite(f.fy)&&f.fx>=0&&f.fx<=1&&f.fy>=0&&f.fy<=1).map(f=>({id:++uid,label:String(f.label||"Field").slice(0,60),fx:+f.fx,fy:+f.fy,fw:+f.fw>0&&+f.fw<=1?+f.fw:0,fh:+f.fh>0&&+f.fh<=1?+f.fh:0,size:Math.min(24,Math.max(4,+f.size||10))}));if(!fs.length)throw 0;fields=fs;store();draw();e.textContent="Imported "+fs.length+" fields."}catch(x){e.textContent="That layout code did not work. Paste the whole code and try again."}};
 $("layfile").onchange=async()=>{const f=$("layfile").files[0];if(f){$("lay").value=await f.text();$("layfile").value="";$("e2").textContent="File loaded. Tap Import layout."}};
 $("make").onclick=async()=>{
   const e=$("e3");e.textContent="";$("ready").hidden=true;
@@ -176,7 +203,14 @@ $("make").onclick=async()=>{
     if(src.type==="pdf"){doc=await PDFDocument.load(src.bytes,{ignoreEncryption:true});page=doc.getPage(0)}
     else{doc=await PDFDocument.create();page=doc.addPage([src.w,src.h]);const im=await doc.embedJpg(src.bytes);page.drawImage(im,{x:0,y:0,width:src.w,height:src.h})}
     const font=await doc.embedFont(StandardFonts.Helvetica),{width:W,height:H}=page.getSize();
-    fields.forEach(f=>{const t=clean(vals[f.id]).trim();if(t)page.drawText(t,{x:f.fx*W,y:H-f.fy*H-f.size*.35,size:f.size,font,color:rgb(0,0,.4)})});
+    fields.forEach(f=>{
+      let t=clean(vals[f.id]).trim();if(!t)return;
+      let sz=f.size;if(f.fh)sz=Math.min(sz,f.fh*H*.85);
+      const mw=(f.fw?f.fw*W:W*(1-f.fx)-8)-3;
+      while(font.widthOfTextAtSize(t,sz)>mw&&sz>2.4)sz-=.1;
+      if(font.widthOfTextAtSize(t,sz)>mw){while(t.length>2&&font.widthOfTextAtSize(t+"..",sz)>mw)t=t.slice(0,-1);t+=".."}
+      page.drawText(t,{x:f.fx*W+(f.fw?1.5:0),y:H-f.fy*H-sz*.35,size:sz,font,color:rgb(0,0,.4)});
+    });
     if(receipts.length){
       const bold=await doc.embedFont(StandardFonts.HelveticaBold);
       const target=+$("size").value*1024,imgs=receipts.filter(r=>!isPdfFile(r.file));
